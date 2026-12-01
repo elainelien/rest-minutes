@@ -17,6 +17,34 @@
   const LEDGER_LIMIT = 200;
   const DAY_HISTORY_LIMIT = 45;
   const PREPAID_TIMER_MAX = 180;
+  const TREND_DAYS = 7;
+  const QUALIFY_SCORE = 85;
+  const QUEST_DEFS = [
+    {
+      id: "perfect-moon",
+      title: "滿月光輝",
+      detail: "今日登錄一次 100 分",
+      celebrate: "滿分！月環為你亮一整圈。",
+    },
+    {
+      id: "tri-subject",
+      title: "三科齊修",
+      detail: "國文、數學、英文各至少一次 ≥85",
+      celebrate: "三科都達標，九尾齊展。",
+    },
+    {
+      id: "keep-rising",
+      title: "狐火更旺",
+      detail: "任一科今日最高分高於昨日同科",
+      celebrate: "比昨天更高，狐火又旺一分。",
+    },
+    {
+      id: "first-fire",
+      title: "月下初火",
+      detail: "今日至少一科 ≥85",
+      celebrate: "今天的第一簇狐火已點亮。",
+    },
+  ];
 
   const defaultState = () => ({
     balance: 0,
@@ -32,6 +60,7 @@
     bgEndNotifyOn: true,
     ledger: [],
     dayHistory: {},
+    questCelebrated: {},
   });
 
   let pendingDeduct = null;
@@ -96,6 +125,9 @@
       if (!Number.isFinite(merged.todayManualDeducted)) merged.todayManualDeducted = 0;
       if (typeof merged.endSoundOn !== "boolean") merged.endSoundOn = true;
       if (typeof merged.bgEndNotifyOn !== "boolean") merged.bgEndNotifyOn = true;
+      if (!merged.questCelebrated || typeof merged.questCelebrated !== "object") {
+        merged.questCelebrated = {};
+      }
       migrateLedger(merged);
       rebuildDayHistoryFromLedger(merged);
       return merged;
@@ -197,6 +229,180 @@
     if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return day;
     const label = `${parts[1]}/${parts[2]}`;
     return day === todayKey() ? `${label}（今天）` : label;
+  }
+
+  function shiftDayKey(day, deltaDays) {
+    const parts = String(day).split("-").map(Number);
+    if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return day;
+    const d = new Date(parts[0], parts[1] - 1, parts[2]);
+    d.setDate(d.getDate() + deltaDays);
+    return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+  }
+
+  function scoresForDay(day) {
+    const bucket = state.dayHistory?.[day];
+    const scores = bucket?.scores || {};
+    return Object.fromEntries(
+      SUBJECTS.map((s) => [s, Array.isArray(scores[s]) ? scores[s].map(Number).filter(Number.isFinite) : []])
+    );
+  }
+
+  function bestScore(list) {
+    if (!list || !list.length) return null;
+    return Math.max(...list);
+  }
+
+  function dayHasQualifying(day) {
+    const scores = scoresForDay(day);
+    return SUBJECTS.some((s) => scores[s].some((n) => n >= QUALIFY_SCORE));
+  }
+
+  function computeStreak(today = todayKey()) {
+    let cursor = today;
+    if (!dayHasQualifying(cursor)) {
+      cursor = shiftDayKey(cursor, -1);
+    }
+    let streak = 0;
+    while (dayHasQualifying(cursor)) {
+      streak += 1;
+      cursor = shiftDayKey(cursor, -1);
+      if (streak > DAY_HISTORY_LIMIT) break;
+    }
+    return streak;
+  }
+
+  function evaluateQuests(day = todayKey()) {
+    const todayScores = scoresForDay(day);
+    const yesterdayScores = scoresForDay(shiftDayKey(day, -1));
+    const hasFirst = SUBJECTS.some((s) => todayScores[s].some((n) => n >= QUALIFY_SCORE));
+    const triOk = SUBJECTS.every((s) => todayScores[s].some((n) => n >= QUALIFY_SCORE));
+    const rising = SUBJECTS.some((s) => {
+      const todayBest = bestScore(todayScores[s]);
+      const yBest = bestScore(yesterdayScores[s]);
+      return todayBest != null && yBest != null && todayBest > yBest;
+    });
+    const perfect = SUBJECTS.some((s) => todayScores[s].some((n) => n === 100));
+    return {
+      "first-fire": hasFirst,
+      "tri-subject": triOk,
+      "keep-rising": rising,
+      "perfect-moon": perfect,
+    };
+  }
+
+  function celebratedIdsForDay(day) {
+    const bag = state.questCelebrated && typeof state.questCelebrated === "object" ? state.questCelebrated : {};
+    const list = bag[day];
+    return Array.isArray(list) ? list.filter((id) => typeof id === "string") : [];
+  }
+
+  function markQuestsCelebrated(day, ids) {
+    if (!ids.length) return;
+    if (!state.questCelebrated || typeof state.questCelebrated !== "object") {
+      state.questCelebrated = {};
+    }
+    const prev = new Set(celebratedIdsForDay(day));
+    ids.forEach((id) => prev.add(id));
+    state.questCelebrated[day] = [...prev];
+    const keys = Object.keys(state.questCelebrated).sort(compareDayKeysDesc);
+    keys.slice(14).forEach((k) => {
+      delete state.questCelebrated[k];
+    });
+  }
+
+  function hideQuestCelebrate() {
+    const el = document.getElementById("questCelebrate");
+    if (el) el.hidden = true;
+  }
+
+  function showQuestCelebrate(quest) {
+    const dialog = document.getElementById("questCelebrate");
+    const title = document.getElementById("questCelebrateTitle");
+    const body = document.getElementById("questCelebrateBody");
+    const meta = document.getElementById("questCelebrateMeta");
+    if (!dialog || !title || !body || !meta || !quest) return;
+    title.textContent = `完成「${quest.title}」`;
+    body.textContent = quest.celebrate;
+    meta.textContent = "休息分鐘仍依原規則計算 · 九尾只送祝賀";
+    dialog.hidden = false;
+  }
+
+  function maybeCelebrateNewQuests(beforeMap, afterMap, day = todayKey()) {
+    const celebrated = new Set(celebratedIdsForDay(day));
+    const newlyDone = QUEST_DEFS.filter((q) => afterMap[q.id] && !beforeMap[q.id] && !celebrated.has(q.id));
+    if (!newlyDone.length) return;
+    markQuestsCelebrated(
+      day,
+      newlyDone.map((q) => q.id)
+    );
+    save();
+    showQuestCelebrate(newlyDone[0]);
+  }
+
+  function renderQuestsAndProgress() {
+    const day = todayKey();
+    const status = evaluateQuests(day);
+    const listEl = document.getElementById("questList");
+    const lede = document.getElementById("questLede");
+    const streakCopy = document.getElementById("streakCopy");
+    const trendEl = document.getElementById("trendCharts");
+    if (!listEl || !streakCopy || !trendEl) return;
+
+    const doneCount = QUEST_DEFS.filter((q) => status[q.id]).length;
+    if (lede) {
+      lede.textContent =
+        doneCount === QUEST_DEFS.length
+          ? "今日任務全數完成，月下九尾點頭。"
+          : `月下九尾出題：已完成 ${doneCount}/${QUEST_DEFS.length}。`;
+    }
+
+    const displayOrder = ["first-fire", "keep-rising", "tri-subject", "perfect-moon"];
+    const byId = Object.fromEntries(QUEST_DEFS.map((q) => [q.id, q]));
+    listEl.innerHTML = displayOrder
+      .map((id) => {
+        const q = byId[id];
+        if (!q) return "";
+        const done = Boolean(status[id]);
+        return `<li class="quest-item${done ? " is-done" : ""}">
+          <span class="quest-check" aria-hidden="true">${done ? "印" : ""}</span>
+          <div class="quest-copy">
+            <strong>${escapeHtml(q.title)}</strong>
+            <span>${escapeHtml(q.detail)}</span>
+          </div>
+        </li>`;
+      })
+      .join("");
+
+    const streak = computeStreak(day);
+    const todayOk = dayHasQualifying(day);
+    streakCopy.innerHTML =
+      streak > 0
+        ? `月下連修 <strong>${streak}</strong> 日${
+            todayOk ? "" : "<small>今天尚未達標，連日暫計至昨日</small>"
+          }`
+        : `月下連修 0 日<small>登錄一筆 ≥85，點燃連日</small>`;
+
+    const days = [];
+    for (let i = TREND_DAYS - 1; i >= 0; i -= 1) {
+      days.push(shiftDayKey(day, -i));
+    }
+
+    trendEl.innerHTML = SUBJECTS.map((subject) => {
+      const bars = days
+        .map((d) => {
+          const best = bestScore(scoresForDay(d)[subject]);
+          if (best == null) {
+            return `<div class="trend-bar is-empty" title="${escapeHtml(formatDayLabel(d))} · 尚無"><i style="height:3px"></i></div>`;
+          }
+          const pct = Math.max(4, Math.round((best / 100) * 100));
+          const pass = best >= QUALIFY_SCORE;
+          return `<div class="trend-bar has-score${pass ? " is-pass" : ""}" title="${escapeHtml(
+            formatDayLabel(d)
+          )} · ${best}"><i style="height:${pct}%"></i></div>`;
+        })
+        .join("");
+      return `<div class="trend-row"><strong>${subject}</strong><div class="trend-bars" aria-label="${subject}近七日">${bars}</div></div>`;
+    }).join("");
   }
 
   function migrateLedger(target) {
@@ -1449,6 +1655,7 @@
     updateTimerSetupCopy();
     updateCapCopy();
     renderStats();
+    renderQuestsAndProgress();
     renderPrepaidPanels();
 
     const hint = document.getElementById("homeHint");
@@ -1716,6 +1923,7 @@
       showToast("logToast", "請輸入 0–100 的分數", true);
       return;
     }
+    const questsBefore = evaluateQuests(state.day);
     const award = computeAward(subject, score);
     state.regularBySubject[subject] = (state.regularBySubject[subject] || 0) + award.regularGranted;
     state.todayRegular += award.regularGranted;
@@ -1759,6 +1967,8 @@
     document.getElementById("unitInput").value = "";
     updatePreview();
     render();
+    const questsAfter = evaluateQuests(state.day);
+    maybeCelebrateNewQuests(questsBefore, questsAfter, state.day);
     if (award.total === 0) {
       showToast("logToast", "已記錄，但這次是 0 分休息（未達 85 或已達上限）", true);
     } else if (settle.repaid > 0) {
@@ -2159,8 +2369,15 @@
   });
   document.getElementById("endAlertAck").addEventListener("click", acknowledgeEndAlert);
   document.getElementById("endAlertBackdrop").addEventListener("click", acknowledgeEndAlert);
+  document.getElementById("questCelebrateAck").addEventListener("click", hideQuestCelebrate);
+  document.getElementById("questCelebrateBackdrop").addEventListener("click", hideQuestCelebrate);
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
+    const questDialog = document.getElementById("questCelebrate");
+    if (questDialog && !questDialog.hidden) {
+      hideQuestCelebrate();
+      return;
+    }
     const prepaidDialog = document.getElementById("prepaidTimerConfirm");
     if (prepaidDialog && !prepaidDialog.hidden) {
       hidePrepaidTimerConfirm();
@@ -2240,6 +2457,8 @@
         bgEndNotifyOn: state.bgEndNotifyOn !== false,
         ledger: Array.isArray(state.ledger) ? state.ledger : [],
         dayHistory: state.dayHistory && typeof state.dayHistory === "object" ? state.dayHistory : {},
+        questCelebrated:
+          state.questCelebrated && typeof state.questCelebrated === "object" ? state.questCelebrated : {},
       },
       timer: timerSnapshot,
       endAlert: endAlertSnapshot,
@@ -2338,6 +2557,9 @@
     if (typeof merged.endSoundOn !== "boolean") merged.endSoundOn = true;
     if (typeof merged.bgEndNotifyOn !== "boolean") merged.bgEndNotifyOn = true;
     if (typeof merged.allowOvertimeEarn !== "boolean") merged.allowOvertimeEarn = true;
+    if (!merged.questCelebrated || typeof merged.questCelebrated !== "object") {
+      merged.questCelebrated = {};
+    }
     migrateLedger(merged);
     rebuildDayHistoryFromLedger(merged);
     state = merged;
@@ -2465,6 +2687,7 @@
     hideEndAlertUi();
     hidePrepaidTimerConfirm();
     hideDeductConfirm();
+    hideQuestCelebrate();
     const keepOvertime = state.allowOvertimeEarn !== false;
     const keepSound = state.endSoundOn !== false;
     const keepBgNotify = state.bgEndNotifyOn !== false;

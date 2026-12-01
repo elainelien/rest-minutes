@@ -52,8 +52,19 @@
             <button type="button" class="btn secondary block" data-go="wallet" data-focus-deduct="1">錢包手動扣除<small>不跑計時</small></button>
           </div>
         </div>
-        <div class="panel">
+        <div class="panel practice-panel">
           <div class="panel-head"><h3>今日修煉</h3><span class="mini-seal">月</span></div>
+          <p class="quest-lede" id="questLede">月下九尾出題：達標就勾一筆。</p>
+          <ul class="quest-list" id="questList" aria-label="今日任務"></ul>
+          <div class="streak-row" id="streakRow" aria-live="polite">
+            <span class="streak-seal" aria-hidden="true">連</span>
+            <p class="streak-copy" id="streakCopy">月下連修 0 日</p>
+          </div>
+          <div class="trend-block">
+            <p class="trend-title">近七日各科</p>
+            <p class="hint tight trend-hint">每格＝當日最高分；鎏金＝達 85</p>
+            <div class="trend-charts" id="trendCharts"></div>
+          </div>
           <div class="subject-caps" id="subjectCaps"></div>
           <p class="day-cap-line" id="dayCapLine">今日一般上限 60 分</p>
           <p class="overtime-line" id="overtimeLine" hidden></p>
@@ -299,6 +310,17 @@
         <button type="button" class="btn secondary" id="prepaidTimerConfirmCancel">取消</button>
         <button type="button" class="btn primary" id="prepaidTimerConfirmOk">開始預支休息<small>先入帳再倒數</small></button>
       </div>
+    </div>
+  </div>
+
+  <div class="end-alert" id="questCelebrate" hidden role="dialog" aria-modal="true" aria-labelledby="questCelebrateTitle">
+    <div class="end-alert-backdrop" id="questCelebrateBackdrop"></div>
+    <div class="end-alert-card quest-celebrate-card">
+      <span class="mini-seal gold" aria-hidden="true">狐</span>
+      <h2 id="questCelebrateTitle">任務完成</h2>
+      <p class="end-alert-body" id="questCelebrateBody">月下九尾為你加油。</p>
+      <p class="end-alert-meta" id="questCelebrateMeta"></p>
+      <button type="button" class="btn primary block" id="questCelebrateAck">知道了<small>繼續修煉</small></button>
     </div>
   </div>
 

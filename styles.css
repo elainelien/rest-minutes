@@ -201,7 +201,7 @@ h3 { font-family: var(--display); }
 .quick-rules .rules-title { font-family: var(--display); font-weight: 900; color: var(--cream); font-size: 0.95rem; margin-bottom: 6px; }
 
 /* subject progress */
-.subject-caps { display: grid; gap: 11px; }
+.subject-caps { display: grid; gap: 11px; margin-top: 14px; }
 .cap-row {
   display: grid; grid-template-columns: 44px 1fr 46px; gap: 10px; align-items: center; font-size: 0.92rem;
 }
@@ -209,6 +209,181 @@ h3 { font-family: var(--display); }
 .cap-row > span { text-align: right; color: var(--muted); font-size: 0.85rem; }
 .cap-bar { height: 9px; background: rgba(143, 176, 217, 0.22); border-radius: 999px; overflow: hidden; }
 .cap-bar > span { display: block; height: 100%; background: linear-gradient(90deg, var(--lake), var(--gold)); border-radius: inherit; transition: width 0.35s ease; }
+
+/* daily quests + trend (home 今日修煉) */
+.quest-lede {
+  margin: 0 0 10px;
+  color: var(--cream-dim);
+  font-size: 0.88rem;
+  line-height: 1.5;
+}
+.quest-list {
+  list-style: none;
+  margin: 0 0 14px;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+.quest-item {
+  display: grid;
+  grid-template-columns: 28px 1fr;
+  gap: 10px;
+  align-items: start;
+  padding: 10px 12px;
+  border-radius: 16px;
+  border: 1px solid var(--line-soft);
+  background: rgba(12, 21, 38, 0.35);
+  transition: border-color 0.2s ease, background 0.2s ease;
+}
+.quest-item.is-done {
+  border-color: rgba(217, 179, 106, 0.55);
+  background: rgba(217, 179, 106, 0.1);
+}
+.quest-check {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(185, 200, 226, 0.45);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--display);
+  font-weight: 900;
+  font-size: 0.85rem;
+  color: transparent;
+  flex: none;
+}
+.quest-item.is-done .quest-check {
+  border-color: var(--gold);
+  background: var(--gold);
+  color: var(--night-850);
+}
+.quest-copy strong {
+  display: block;
+  font-family: var(--display);
+  font-size: 0.98rem;
+  color: var(--cream);
+  margin-bottom: 2px;
+}
+.quest-item.is-done .quest-copy strong {
+  color: var(--gold-bright);
+  text-decoration: line-through;
+  text-decoration-thickness: 1px;
+  text-decoration-color: rgba(217, 179, 106, 0.55);
+}
+.quest-copy span {
+  display: block;
+  color: var(--muted);
+  font-size: 0.78rem;
+  line-height: 1.45;
+  font-weight: 500;
+}
+.streak-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  border-radius: 16px;
+  border: 1px solid var(--line);
+  background: rgba(217, 179, 106, 0.08);
+}
+.streak-seal {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(217, 179, 106, 0.18);
+  border: 1px solid var(--line);
+  color: var(--gold-bright);
+  font-family: var(--display);
+  font-weight: 900;
+  flex: none;
+}
+.streak-copy {
+  margin: 0;
+  font-family: var(--display);
+  font-size: 1rem;
+  font-weight: 900;
+  color: var(--gold-bright);
+  letter-spacing: 0.03em;
+}
+.streak-copy small {
+  display: block;
+  margin-top: 2px;
+  font-family: var(--font);
+  font-size: 0.76rem;
+  font-weight: 500;
+  color: var(--muted);
+  letter-spacing: 0;
+}
+.trend-block { margin: 0 0 4px; }
+.trend-title {
+  margin: 0 0 2px;
+  font-family: var(--display);
+  font-size: 0.95rem;
+  font-weight: 900;
+  color: var(--cream);
+}
+.trend-hint { margin: 0 0 10px !important; }
+.trend-charts { display: grid; gap: 12px; }
+.trend-row {
+  display: grid;
+  grid-template-columns: 2.6rem 1fr;
+  gap: 10px;
+  align-items: end;
+}
+.trend-row strong {
+  font-family: var(--display);
+  font-size: 0.86rem;
+  color: var(--gold-bright);
+  padding-bottom: 2px;
+}
+.trend-bars {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 4px;
+  align-items: end;
+  height: 52px;
+}
+.trend-bar {
+  position: relative;
+  height: 100%;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+.trend-bar > i {
+  display: block;
+  width: 100%;
+  min-height: 3px;
+  border-radius: 6px 6px 3px 3px;
+  background: rgba(143, 176, 217, 0.28);
+  transition: height 0.35s ease, background 0.2s ease;
+}
+.trend-bar.has-score > i {
+  background: linear-gradient(180deg, var(--lake), rgba(46, 74, 115, 0.9));
+}
+.trend-bar.is-pass > i {
+  background: linear-gradient(180deg, var(--gold-bright), var(--gold-deep));
+}
+.trend-bar.is-empty > i {
+  background: rgba(143, 176, 217, 0.14);
+  min-height: 3px;
+  height: 3px !important;
+}
+.quest-celebrate-card {
+  animation: questPop 0.38s ease;
+}
+@keyframes questPop {
+  from { opacity: 0; transform: translateY(14px) scale(0.96); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .quest-celebrate-card, .trend-bar > i { animation: none; transition: none; }
+}
 
 /* banners on inner screens */
 .screen-banner {
