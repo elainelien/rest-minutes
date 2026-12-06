@@ -19,6 +19,8 @@
   const PREPAID_TIMER_MAX = 180;
   const TREND_DAYS = 7;
   const QUALIFY_SCORE = 85;
+  const PRACTICE_BONUS_THRESHOLD = 3;
+  const PRACTICE_BONUS_MINUTES = 5;
   const QUEST_DEFS = [
     {
       id: "perfect-moon",
@@ -47,7 +49,7 @@
     {
       id: "moon-practice",
       title: "月下勤練",
-      detail: "今日至少登錄一次練習（不限分數）",
+      detail: "今日至少登錄一次練習（不限分數）；滿三次另＋5 分（每日一次）",
       celebrate: "有練就有進度，月下狐狸看見你了。",
       soft: true,
     },
@@ -60,6 +62,7 @@
     todayRegular: 0,
     todayOvertime: 0,
     todayBonus: 0,
+    todayPracticeBonus: 0,
     todayRedeemed: 0,
     todayManualDeducted: 0,
     allowOvertimeEarn: true,
@@ -130,6 +133,7 @@
       }
       if (!Number.isFinite(merged.todayRedeemed)) merged.todayRedeemed = 0;
       if (!Number.isFinite(merged.todayManualDeducted)) merged.todayManualDeducted = 0;
+      if (!Number.isFinite(merged.todayPracticeBonus)) merged.todayPracticeBonus = 0;
       if (typeof merged.endSoundOn !== "boolean") merged.endSoundOn = true;
       if (typeof merged.bgEndNotifyOn !== "boolean") merged.bgEndNotifyOn = true;
       if (!merged.questCelebrated || typeof merged.questCelebrated !== "object") {
@@ -192,6 +196,7 @@
       regular: 0,
       overtime: 0,
       bonus: 0,
+      practiceBonus: 0,
       redeemed: 0,
       manualDeducted: 0,
     };
@@ -209,6 +214,7 @@
     bucket.regular = Number(bucket.regular) || 0;
     bucket.overtime = Number(bucket.overtime) || 0;
     bucket.bonus = Number(bucket.bonus) || 0;
+    bucket.practiceBonus = Number(bucket.practiceBonus) || 0;
     bucket.redeemed = Number(bucket.redeemed) || 0;
     bucket.manualDeducted = Number(bucket.manualDeducted) || 0;
     return bucket;
@@ -315,6 +321,87 @@
     return `今天有練就有進度 · 離 85 還差 ${gap} 分，月下慢慢練就好`;
   }
 
+  /** Count today's practice score logs (each earn ledger / dayHistory score push). */
+  function countPracticeAttempts(day = todayKey()) {
+    const scores = scoresForDay(day);
+    return SUBJECTS.reduce((n, s) => n + (scores[s]?.length || 0), 0);
+  }
+
+  function hasPracticeBonusForDay(day = todayKey()) {
+    if (day === state.day && (Number(state.todayPracticeBonus) || 0) > 0) return true;
+    const bucket = state.dayHistory?.[day];
+    if ((Number(bucket?.practiceBonus) || 0) > 0) return true;
+    return (state.ledger || []).some((item) => {
+      const d = item.dayKey || dayKeyFromIso(item.at);
+      return d === day && item.kind === "practice_bonus";
+    });
+  }
+
+  /**
+   * Once per calendar day: after the 3rd practice log (any score), +5 rest minutes
+   * via creditMinutesAgainstDebt. Does not change the ≥85 points formula.
+   */
+  function maybeGrantPracticeBonus(day = todayKey()) {
+    if (hasPracticeBonusForDay(day)) return null;
+    if (countPracticeAttempts(day) < PRACTICE_BONUS_THRESHOLD) return null;
+
+    const settle = creditMinutesAgainstDebt(PRACTICE_BONUS_MINUTES);
+    if (day === state.day) {
+      state.todayPracticeBonus = (Number(state.todayPracticeBonus) || 0) + PRACTICE_BONUS_MINUTES;
+    }
+    const bucket = ensureDayBucket(state, day);
+    bucket.practiceBonus = (Number(bucket.practiceBonus) || 0) + PRACTICE_BONUS_MINUTES;
+
+    addLedger({
+      kind: "practice_bonus",
+      title: "勤練三次獎勵",
+      detail: [
+        `今日練習滿 ${PRACTICE_BONUS_THRESHOLD} 次`,
+        `＋${PRACTICE_BONUS_MINUTES} 分休息`,
+        settle.repaid > 0 ? `抵扣預支 ${settle.repaid} · 實得 ${settle.credited}` : null,
+      ]
+        .filter(Boolean)
+        .join(" · "),
+      delta: PRACTICE_BONUS_MINUTES,
+      repaid: settle.repaid,
+      credited: settle.credited,
+      minutes: PRACTICE_BONUS_MINUTES,
+    });
+    return settle;
+  }
+
+  function clearLogToast() {
+    const el = document.getElementById("logToast");
+    if (!el) return;
+    el.hidden = true;
+    el.classList.remove("warn", "encourage");
+    if (el._t) clearTimeout(el._t);
+  }
+
+  function showPracticeBonusCelebrate(settle) {
+    const dialog = document.getElementById("questCelebrate");
+    const title = document.getElementById("questCelebrateTitle");
+    const body = document.getElementById("questCelebrateBody");
+    const meta = document.getElementById("questCelebrateMeta");
+    const seal = dialog?.querySelector(".mini-seal");
+    if (!dialog || !title || !body || !meta) return;
+    clearLogToast();
+    dialog.classList.add("is-soft");
+    title.textContent = "勤練三次";
+    body.textContent = `勤練三次，獲得休息 ${PRACTICE_BONUS_MINUTES} 分`;
+    if (settle?.repaid > 0) {
+      meta.textContent = `已先抵扣預支 ${settle.repaid} 分 · 實得 ${settle.credited} 分`;
+    } else {
+      meta.textContent = "已入帳休息錢包 · 與達標換分分開計算";
+    }
+    if (seal) {
+      seal.textContent = "獎";
+      seal.classList.remove("gold");
+      seal.classList.add("lake");
+    }
+    dialog.hidden = false;
+  }
+
   function celebratedIdsForDay(day) {
     const bag = state.questCelebrated && typeof state.questCelebrated === "object" ? state.questCelebrated : {};
     const list = bag[day];
@@ -401,17 +488,25 @@
 
     const displayOrder = ["moon-practice", "first-fire", "keep-rising", "tri-subject", "perfect-moon"];
     const byId = Object.fromEntries(QUEST_DEFS.map((q) => [q.id, q]));
+    const practiceCount = countPracticeAttempts(day);
+    const practiceBonusDone = hasPracticeBonusForDay(day);
     listEl.innerHTML = displayOrder
       .map((id) => {
         const q = byId[id];
         if (!q) return "";
         const done = Boolean(status[id]);
         const soft = Boolean(q.soft);
+        let detail = q.detail;
+        if (id === "moon-practice") {
+          detail = practiceBonusDone
+            ? `今日已練 ${practiceCount} 次 · 勤練三次＋${PRACTICE_BONUS_MINUTES} 已領`
+            : `今日已練 ${practiceCount}/${PRACTICE_BONUS_THRESHOLD} 次（滿三次＋${PRACTICE_BONUS_MINUTES} 分，每日一次）`;
+        }
         return `<li class="quest-item${done ? " is-done" : ""}${soft ? " is-soft" : ""}">
           <span class="quest-check" aria-hidden="true">${done ? (soft ? "練" : "印") : ""}</span>
           <div class="quest-copy">
             <strong>${escapeHtml(q.title)}</strong>
-            <span>${escapeHtml(q.detail)}</span>
+            <span>${escapeHtml(detail)}</span>
           </div>
         </li>`;
       })
@@ -495,6 +590,8 @@
         bucket.regular += Number(item.regular) || 0;
         bucket.overtime += Number(item.overtime) || 0;
         bucket.bonus += Number(item.bonus) || 0;
+      } else if (item.kind === "practice_bonus") {
+        bucket.practiceBonus += Number(item.minutes) || Number(item.delta) || 0;
       } else if (item.kind === "redeem") {
         bucket.redeemed += Number(item.minutes) || Math.abs(Number(item.delta) || 0);
       } else if (isPrepaidDebtKind(item.kind)) {
@@ -527,6 +624,7 @@
       bucket.regular = Math.max(Number(prev?.regular) || 0, Number(led?.regular) || 0);
       bucket.overtime = Math.max(Number(prev?.overtime) || 0, Number(led?.overtime) || 0);
       bucket.bonus = Math.max(Number(prev?.bonus) || 0, Number(led?.bonus) || 0);
+      bucket.practiceBonus = Math.max(Number(prev?.practiceBonus) || 0, Number(led?.practiceBonus) || 0);
       bucket.redeemed = Math.max(Number(prev?.redeemed) || 0, Number(led?.redeemed) || 0);
       bucket.manualDeducted = Math.max(
         Number(prev?.manualDeducted) || 0,
@@ -541,6 +639,7 @@
     merged[today].regular = Number(target.todayRegular) || 0;
     merged[today].overtime = Number(target.todayOvertime) || 0;
     merged[today].bonus = Number(target.todayBonus) || 0;
+    merged[today].practiceBonus = Number(target.todayPracticeBonus) || 0;
     merged[today].redeemed = Number(target.todayRedeemed) || 0;
     merged[today].manualDeducted = Number(target.todayManualDeducted) || 0;
 
@@ -553,6 +652,7 @@
     bucket.regular = state.todayRegular || 0;
     bucket.overtime = state.todayOvertime || 0;
     bucket.bonus = state.todayBonus || 0;
+    bucket.practiceBonus = state.todayPracticeBonus || 0;
     bucket.redeemed = state.todayRedeemed || 0;
     bucket.manualDeducted = state.todayManualDeducted || 0;
   }
@@ -569,6 +669,7 @@
     state.todayRegular = 0;
     state.todayOvertime = 0;
     state.todayBonus = 0;
+    state.todayPracticeBonus = 0;
     state.todayRedeemed = 0;
     state.todayManualDeducted = 0;
     ensureDayBucket(state, key);
@@ -1552,7 +1653,12 @@
   }
 
   function todayEarnedTotal() {
-    return state.todayRegular + (state.todayOvertime || 0) + state.todayBonus;
+    return (
+      state.todayRegular +
+      (state.todayOvertime || 0) +
+      state.todayBonus +
+      (Number(state.todayPracticeBonus) || 0)
+    );
   }
 
   function updateCapCopy() {
@@ -1569,7 +1675,9 @@
     if (showOt) {
       const bal = formatBalanceCopy();
       const balText = bal.isDebt ? `尚欠 ${bal.value} 分` : `剩餘可用 ${bal.value} 分`;
-      const text = `含超時已賺 ${todayEarnedTotal()} 分（一般 ${state.todayRegular}＋超時 ${ot}＋加碼 ${state.todayBonus}）· ${balText}`;
+      const pb = Number(state.todayPracticeBonus) || 0;
+      const pbPart = pb > 0 ? `＋勤練 ${pb}` : "";
+      const text = `含超時已賺 ${todayEarnedTotal()} 分（一般 ${state.todayRegular}＋超時 ${ot}＋加碼 ${state.todayBonus}${pbPart}）· ${balText}`;
       homeOt.hidden = false;
       walletOt.hidden = false;
       homeOt.textContent = text;
@@ -1599,6 +1707,7 @@
         regular: state.todayRegular || 0,
         overtime: state.todayOvertime || 0,
         bonus: state.todayBonus || 0,
+        practiceBonus: state.todayPracticeBonus || 0,
         redeemed: state.todayRedeemed || 0,
         manualDeducted: state.todayManualDeducted || 0,
       };
@@ -1608,6 +1717,7 @@
       regular: Number(bucket.regular) || 0,
       overtime: Number(bucket.overtime) || 0,
       bonus: Number(bucket.bonus) || 0,
+      practiceBonus: Number(bucket.practiceBonus) || 0,
       redeemed: Number(bucket.redeemed) || 0,
       manualDeducted: Number(bucket.manualDeducted) || 0,
     };
@@ -1669,14 +1779,25 @@
       return `<div class="stats-score-row"><strong>${subject}</strong><div class="stats-score-values">${chips}${meta}</div></div>`;
     }).join("");
 
-    const earned = stats.regular + stats.overtime + stats.bonus;
+    const practiceBonus = Number(stats.practiceBonus) || 0;
+    const earned = stats.regular + stats.overtime + stats.bonus + practiceBonus;
     const manual = stats.manualDeducted || 0;
     const debtNow = debtMinutes();
     const repaid = debtRepaidForDay(selectedStatsDay);
     const isToday = selectedStatsDay === state.day;
+    const attempts = countPracticeAttempts(selectedStatsDay);
     restEl.innerHTML =
       `<p>已賺休息 <strong>${earned}</strong> 分` +
-      `（一般 ${stats.regular}＋超時 ${stats.overtime}＋加碼 ${stats.bonus}）</p>` +
+      `（一般 ${stats.regular}＋超時 ${stats.overtime}＋加碼 ${stats.bonus}` +
+      (practiceBonus > 0 ? `＋勤練 ${practiceBonus}` : "") +
+      `）</p>` +
+      `<p>${isToday ? "今日" : "該日"}練習 <strong>${attempts}</strong> 次` +
+      (practiceBonus > 0
+        ? ` · 已領勤練三次＋${PRACTICE_BONUS_MINUTES}`
+        : isToday && attempts < PRACTICE_BONUS_THRESHOLD
+          ? `（滿 ${PRACTICE_BONUS_THRESHOLD} 次可領＋${PRACTICE_BONUS_MINUTES}）`
+          : "") +
+      `</p>` +
       `<p>已兌換休息 <strong>${stats.redeemed}</strong> 分</p>` +
       (manual > 0
         ? `<p>預支／扣除 <strong>${manual}</strong> 分</p>`
@@ -1751,14 +1872,23 @@
           const scoreNum = Number(item.score);
           const isPracticeEarn =
             item.kind === "earn" && Number.isFinite(scoreNum) && scoreNum < QUALIFY_SCORE;
-          const rowCls = isPracticeEarn ? "is-practice" : "";
-          return `<li class="${rowCls}"><div><span class="ledger-title">${escapeHtml(item.title)}</span>${
-            isPracticeEarn ? `<span class="practice-tag">有練紀錄</span>` : ""
-          }<div class="meta">${time} · ${escapeHtml(item.detail || "")}</div></div><div class="delta-wrap${
-            isPracticeEarn ? " is-practice" : ""
-          }">${
-            isPracticeEarn ? `<span class="practice-delta">勤練</span>` : ""
-          }<span class="delta ${cls}">${sign}${item.delta} 分</span></div></li>`;
+          const isPracticeBonus = item.kind === "practice_bonus";
+          const rowCls = isPracticeEarn || isPracticeBonus ? "is-practice" : "";
+          const tag = isPracticeBonus
+            ? `<span class="practice-tag">勤練獎勵</span>`
+            : isPracticeEarn
+              ? `<span class="practice-tag">有練紀錄</span>`
+              : "";
+          const sideLabel = isPracticeBonus
+            ? `<span class="practice-delta">獎</span>`
+            : isPracticeEarn
+              ? `<span class="practice-delta">勤練</span>`
+              : "";
+          return `<li class="${rowCls}"><div><span class="ledger-title">${escapeHtml(item.title)}</span>${tag}<div class="meta">${time} · ${escapeHtml(
+            item.detail || ""
+          )}</div></div><div class="delta-wrap${
+            isPracticeEarn || isPracticeBonus ? " is-practice" : ""
+          }">${sideLabel}<span class="delta ${cls}">${sign}${item.delta} 分</span></div></li>`;
         })
         .join("");
     }
@@ -2048,6 +2178,8 @@
         .join(" · "),
       delta: award.total,
     });
+
+    const practiceSettle = maybeGrantPracticeBonus(state.day);
     pruneDayHistory(state);
     save();
     selectedStatsDay = state.day;
@@ -2056,6 +2188,21 @@
     updatePreview();
     render();
     const questsAfter = evaluateQuests(state.day);
+    // Prefer the +5 practice-bonus modal over stacked quest/encourage toasts.
+    if (practiceSettle) {
+      const newlyDone = QUEST_DEFS.filter(
+        (q) => questsAfter[q.id] && !questsBefore[q.id] && !celebratedIdsForDay(state.day).includes(q.id)
+      );
+      if (newlyDone.length) {
+        markQuestsCelebrated(
+          state.day,
+          newlyDone.map((q) => q.id)
+        );
+        save();
+      }
+      showPracticeBonusCelebrate(practiceSettle);
+      return;
+    }
     const celebratedQuest = maybeCelebrateNewQuests(questsBefore, questsAfter, state.day, score);
     if (score < QUALIFY_SCORE) {
       // Soft quest modal already carries the encourage copy; toast only when no modal.
@@ -2545,6 +2692,7 @@
         todayRegular: state.todayRegular,
         todayOvertime: state.todayOvertime,
         todayBonus: state.todayBonus,
+        todayPracticeBonus: Number(state.todayPracticeBonus) || 0,
         todayRedeemed: state.todayRedeemed,
         todayManualDeducted: state.todayManualDeducted,
         allowOvertimeEarn: state.allowOvertimeEarn !== false,
@@ -2649,6 +2797,7 @@
     if (!merged.dayHistory || typeof merged.dayHistory !== "object") merged.dayHistory = {};
     if (!Number.isFinite(merged.todayRedeemed)) merged.todayRedeemed = 0;
     if (!Number.isFinite(merged.todayManualDeducted)) merged.todayManualDeducted = 0;
+    if (!Number.isFinite(merged.todayPracticeBonus)) merged.todayPracticeBonus = 0;
     if (typeof merged.endSoundOn !== "boolean") merged.endSoundOn = true;
     if (typeof merged.bgEndNotifyOn !== "boolean") merged.bgEndNotifyOn = true;
     if (typeof merged.allowOvertimeEarn !== "boolean") merged.allowOvertimeEarn = true;
