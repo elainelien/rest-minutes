@@ -44,6 +44,13 @@
       detail: "今日至少一科 ≥85",
       celebrate: "今天的第一簇狐火已點亮。",
     },
+    {
+      id: "moon-practice",
+      title: "月下勤練",
+      detail: "今日至少登錄一次練習（不限分數）",
+      celebrate: "有練就有進度，月下狐狸看見你了。",
+      soft: true,
+    },
   ];
 
   const defaultState = () => ({
@@ -271,9 +278,15 @@
     return streak;
   }
 
+  function dayHasAnyPractice(day) {
+    const scores = scoresForDay(day);
+    return SUBJECTS.some((s) => scores[s].length > 0);
+  }
+
   function evaluateQuests(day = todayKey()) {
     const todayScores = scoresForDay(day);
     const yesterdayScores = scoresForDay(shiftDayKey(day, -1));
+    const hasPractice = dayHasAnyPractice(day);
     const hasFirst = SUBJECTS.some((s) => todayScores[s].some((n) => n >= QUALIFY_SCORE));
     const triOk = SUBJECTS.every((s) => todayScores[s].some((n) => n >= QUALIFY_SCORE));
     const rising = SUBJECTS.some((s) => {
@@ -283,11 +296,23 @@
     });
     const perfect = SUBJECTS.some((s) => todayScores[s].some((n) => n === 100));
     return {
+      "moon-practice": hasPractice,
       "first-fire": hasFirst,
       "tri-subject": triOk,
       "keep-rising": rising,
       "perfect-moon": perfect,
     };
+  }
+
+  function practiceEncourageCopy(score) {
+    const s = Number(score);
+    if (!Number.isFinite(s)) return "今天有練就有進度，狐狸替你記下一筆。";
+    if (s >= QUALIFY_SCORE) return "達標了！休息分鐘仍依原規則入帳。";
+    const gap = QUALIFY_SCORE - s;
+    if (gap <= 0) return "今天有練就有進度，狐狸替你記下一筆。";
+    if (gap === 1) return "今天有練就有進度 · 離 85 只差 1 分，九尾陪你再試";
+    if (s >= 70) return `今天有練就有進度 · 離 85 還差 ${gap} 分，狐火已近`;
+    return `今天有練就有進度 · 離 85 還差 ${gap} 分，月下慢慢練就好`;
   }
 
   function celebratedIdsForDay(day) {
@@ -312,31 +337,49 @@
 
   function hideQuestCelebrate() {
     const el = document.getElementById("questCelebrate");
-    if (el) el.hidden = true;
+    if (!el) return;
+    el.hidden = true;
+    el.classList.remove("is-soft");
   }
 
-  function showQuestCelebrate(quest) {
+  function showQuestCelebrate(quest, scoreHint = null) {
     const dialog = document.getElementById("questCelebrate");
     const title = document.getElementById("questCelebrateTitle");
     const body = document.getElementById("questCelebrateBody");
     const meta = document.getElementById("questCelebrateMeta");
+    const seal = dialog?.querySelector(".mini-seal");
     if (!dialog || !title || !body || !meta || !quest) return;
-    title.textContent = `完成「${quest.title}」`;
-    body.textContent = quest.celebrate;
-    meta.textContent = "休息分鐘仍依原規則計算 · 九尾只送祝賀";
+    const soft = Boolean(quest.soft);
+    dialog.classList.toggle("is-soft", soft);
+    title.textContent = soft ? `「${quest.title}」記下一筆` : `完成「${quest.title}」`;
+    if (soft && Number.isFinite(Number(scoreHint)) && Number(scoreHint) < QUALIFY_SCORE) {
+      body.textContent = practiceEncourageCopy(scoreHint);
+    } else {
+      body.textContent = quest.celebrate;
+    }
+    meta.textContent = soft
+      ? "不另加休息分鐘 · 九尾只送鼓勵"
+      : "休息分鐘仍依原規則計算 · 九尾只送祝賀";
+    if (seal) {
+      seal.textContent = soft ? "練" : "狐";
+      seal.classList.toggle("gold", !soft);
+      seal.classList.toggle("lake", soft);
+    }
     dialog.hidden = false;
   }
 
-  function maybeCelebrateNewQuests(beforeMap, afterMap, day = todayKey()) {
+  function maybeCelebrateNewQuests(beforeMap, afterMap, day = todayKey(), scoreHint = null) {
     const celebrated = new Set(celebratedIdsForDay(day));
     const newlyDone = QUEST_DEFS.filter((q) => afterMap[q.id] && !beforeMap[q.id] && !celebrated.has(q.id));
-    if (!newlyDone.length) return;
+    if (!newlyDone.length) return null;
     markQuestsCelebrated(
       day,
       newlyDone.map((q) => q.id)
     );
     save();
-    showQuestCelebrate(newlyDone[0]);
+    const shown = newlyDone[0];
+    showQuestCelebrate(shown, scoreHint);
+    return shown;
   }
 
   function renderQuestsAndProgress() {
@@ -356,15 +399,16 @@
           : `月下九尾出題：已完成 ${doneCount}/${QUEST_DEFS.length}。`;
     }
 
-    const displayOrder = ["first-fire", "keep-rising", "tri-subject", "perfect-moon"];
+    const displayOrder = ["moon-practice", "first-fire", "keep-rising", "tri-subject", "perfect-moon"];
     const byId = Object.fromEntries(QUEST_DEFS.map((q) => [q.id, q]));
     listEl.innerHTML = displayOrder
       .map((id) => {
         const q = byId[id];
         if (!q) return "";
         const done = Boolean(status[id]);
-        return `<li class="quest-item${done ? " is-done" : ""}">
-          <span class="quest-check" aria-hidden="true">${done ? "印" : ""}</span>
+        const soft = Boolean(q.soft);
+        return `<li class="quest-item${done ? " is-done" : ""}${soft ? " is-soft" : ""}">
+          <span class="quest-check" aria-hidden="true">${done ? (soft ? "練" : "印") : ""}</span>
           <div class="quest-copy">
             <strong>${escapeHtml(q.title)}</strong>
             <span>${escapeHtml(q.detail)}</span>
@@ -396,9 +440,12 @@
           }
           const pct = Math.max(4, Math.round((best / 100) * 100));
           const pass = best >= QUALIFY_SCORE;
-          return `<div class="trend-bar has-score${pass ? " is-pass" : ""}" title="${escapeHtml(
-            formatDayLabel(d)
-          )} · ${best}"><i style="height:${pct}%"></i></div>`;
+          const practice = !pass;
+          return `<div class="trend-bar has-score${pass ? " is-pass" : ""}${
+            practice ? " is-practice" : ""
+          }" title="${escapeHtml(formatDayLabel(d))} · ${best}${
+            pass ? "（達標）" : "（勤練）"
+          }"><i style="height:${pct}%"></i></div>`;
         })
         .join("");
       return `<div class="trend-row"><strong>${subject}</strong><div class="trend-bars" aria-label="${subject}近七日">${bars}</div></div>`;
@@ -1599,10 +1646,27 @@
 
     const stats = getStatsForDay(selectedStatsDay);
     scoresEl.innerHTML = SUBJECTS.map((subject) => {
-      const list = Array.isArray(stats.scores?.[subject]) ? stats.scores[subject] : [];
-      const text = list.length ? list.join("、") : "尚無成績";
-      const cls = list.length ? "" : " empty";
-      return `<div class="stats-score-row"><strong>${subject}</strong><span class="${cls.trim()}">${escapeHtml(text)}</span></div>`;
+      const list = Array.isArray(stats.scores?.[subject])
+        ? stats.scores[subject].map(Number).filter(Number.isFinite)
+        : [];
+      if (!list.length) {
+        return `<div class="stats-score-row"><strong>${subject}</strong><span class="empty">尚無成績</span></div>`;
+      }
+      const chips = list
+        .map((n) => {
+          const pass = n >= QUALIFY_SCORE;
+          return `<span class="score-chip${pass ? " is-pass" : " is-practice"}" title="${
+            pass ? "達標" : "勤練紀錄"
+          }">${n}</span>`;
+        })
+        .join("");
+      const best = bestScore(list);
+      const attempts = list.length;
+      const meta =
+        best != null
+          ? `<span class="stats-score-meta">今日最高 ${best} · ${attempts} 次</span>`
+          : "";
+      return `<div class="stats-score-row"><strong>${subject}</strong><div class="stats-score-values">${chips}${meta}</div></div>`;
     }).join("");
 
     const earned = stats.regular + stats.overtime + stats.bonus;
@@ -1684,7 +1748,17 @@
           const time = `${when.getMonth() + 1}/${when.getDate()} ${String(when.getHours()).padStart(2, "0")}:${String(when.getMinutes()).padStart(2, "0")}`;
           const sign = item.delta >= 0 ? "+" : "";
           const cls = item.delta >= 0 ? "plus" : "minus";
-          return `<li><div>${escapeHtml(item.title)}<div class="meta">${time} · ${escapeHtml(item.detail || "")}</div></div><div class="delta ${cls}">${sign}${item.delta} 分</div></li>`;
+          const scoreNum = Number(item.score);
+          const isPracticeEarn =
+            item.kind === "earn" && Number.isFinite(scoreNum) && scoreNum < QUALIFY_SCORE;
+          const rowCls = isPracticeEarn ? "is-practice" : "";
+          return `<li class="${rowCls}"><div><span class="ledger-title">${escapeHtml(item.title)}</span>${
+            isPracticeEarn ? `<span class="practice-tag">有練紀錄</span>` : ""
+          }<div class="meta">${time} · ${escapeHtml(item.detail || "")}</div></div><div class="delta-wrap${
+            isPracticeEarn ? " is-practice" : ""
+          }">${
+            isPracticeEarn ? `<span class="practice-delta">勤練</span>` : ""
+          }<span class="delta ${cls}">${sign}${item.delta} 分</span></div></li>`;
         })
         .join("");
     }
@@ -1802,7 +1876,11 @@
     if (subject !== selectedSubject) setSelectedSubject(subject, { syncPreview: false });
     const award = computeAward(subject, score);
     if (award.points === 0) {
-      el.textContent = `${score} 分 → 0 點（未達 85）`;
+      const gap = QUALIFY_SCORE - score;
+      el.textContent =
+        score < QUALIFY_SCORE
+          ? `${score} 分 → 0 點休息（未達 85，還差 ${gap} 分）· 仍會記勤練`
+          : `${score} 分 → 0 點（未達 85）`;
       return;
     }
     let text = `${score} 分 → ${award.points} 點 → 一般 ${award.regularGranted} 分`;
@@ -1824,15 +1902,25 @@
     el.textContent = text;
   }
 
-  function showToast(id, message, warn = false) {
+  function showToast(id, message, warn = false, encourage = false) {
     const el = document.getElementById(id);
     el.hidden = false;
     el.textContent = message;
-    el.classList.toggle("warn", warn);
+    el.classList.toggle("warn", Boolean(warn) && !encourage);
+    el.classList.toggle("encourage", Boolean(encourage));
     clearTimeout(el._t);
     el._t = setTimeout(() => {
       el.hidden = true;
-    }, 3200);
+      el.classList.remove("encourage");
+    }, encourage ? 4200 : 3200);
+    // Keep encourage copy clear of the pinned tab bar on short viewports.
+    requestAnimationFrame(() => {
+      try {
+        el.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
+      } catch {
+        /* ignore */
+      }
+    });
   }
 
   function hideDeductConfirm() {
@@ -1968,9 +2056,16 @@
     updatePreview();
     render();
     const questsAfter = evaluateQuests(state.day);
-    maybeCelebrateNewQuests(questsBefore, questsAfter, state.day);
+    const celebratedQuest = maybeCelebrateNewQuests(questsBefore, questsAfter, state.day, score);
+    if (score < QUALIFY_SCORE) {
+      // Soft quest modal already carries the encourage copy; toast only when no modal.
+      if (!celebratedQuest) {
+        showToast("logToast", practiceEncourageCopy(score), false, true);
+      }
+      return;
+    }
     if (award.total === 0) {
-      showToast("logToast", "已記錄，但這次是 0 分休息（未達 85 或已達上限）", true);
+      showToast("logToast", "已記錄達標成績，但這次是 0 分休息（已達上限）", true);
     } else if (settle.repaid > 0) {
       const bal = formatBalanceCopy();
       const tail = bal.isDebt
