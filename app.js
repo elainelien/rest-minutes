@@ -6,6 +6,10 @@
   const BACKUP_APP_ID = "xuxu-rest-minutes";
   const BACKUP_VERSION = 1;
   const SW_PATH = "./sw.js";
+  const NTFY_KEY = "xuxu-rest-ntfy-v1";
+  const NTFY_SERVER = "https://ntfy.sh";
+  const NTFY_MIN_DELAY_SEC = 10;
+  const NTFY_GRACE_SEC = 3;
   const NOTIFY_TITLE = "休息時間到";
   const NOTIFY_BODY = "煦煦的休息時間結束了";
   const NOTIFY_TAG_PREFIX = "xuxu-rest-end-";
@@ -109,6 +113,8 @@
   let swRegistration = null;
   let swRegisterAttempted = false;
   let swRegisterFailed = false;
+  let swScheduleMode = null;
+  let ntfyConfig = loadNtfyConfig();
   const notifiedSessionIds = new Set();
 
   function todayKey() {
@@ -899,11 +905,13 @@
     }
     document.getElementById("pauseTimerBtn").textContent = timer.paused ? "繼續" : "暫停";
     updateCountdownDisplay();
+    updateBgNotifyStatusUi();
   }
 
   function showTimerSetupUi() {
     document.getElementById("timerSetup").hidden = false;
     document.getElementById("timerRun").hidden = true;
+    updateBgNotifyStatusUi();
   }
 
   function clearTickInterval() {
@@ -1103,37 +1111,217 @@
     return "尚未設定";
   }
 
+  function getPlatformInfo() {
+    const ua = (typeof navigator !== "undefined" && navigator.userAgent) || "";
+    const isIOS =
+      /iPad|iPhone|iPod/.test(ua) ||
+      (typeof navigator !== "undefined" && navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    const isAndroid = /Android/i.test(ua);
+    const standalone =
+      (typeof matchMedia === "function" && matchMedia("(display-mode: standalone)").matches) ||
+      (typeof navigator !== "undefined" && navigator.standalone === true);
+    return { isIOS, isAndroid, standalone };
+  }
+
+  function loadNtfyConfig() {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(NTFY_KEY) || "null");
+      if (parsed && typeof parsed === "object") {
+        return {
+          on: parsed.on === true,
+          topic: typeof parsed.topic === "string" ? parsed.topic : "",
+          pending: parsed.pending && parsed.pending.id ? parsed.pending : null,
+        };
+      }
+    } catch {
+      // ignore
+    }
+    return { on: false, topic: "", pending: null };
+  }
+
+  function saveNtfyConfig() {
+    try {
+      localStorage.setItem(NTFY_KEY, JSON.stringify(ntfyConfig));
+    } catch {
+      // ignore
+    }
+  }
+
+  function ensureNtfyTopic() {
+    if (ntfyConfig.topic) return ntfyConfig.topic;
+    const bytes = new Uint8Array(10);
+    if (typeof crypto !== "undefined" && crypto.getRandomValues) crypto.getRandomValues(bytes);
+    else bytes.forEach((_, i) => (bytes[i] = Math.floor(Math.random() * 256)));
+    ntfyConfig.topic = `xuxu-rest-${Array.from(bytes, (n) => n.toString(16).padStart(2, "0")).join("")}`;
+    saveNtfyConfig();
+    return ntfyConfig.topic;
+  }
+
+  /** Returns the ntfy message id, or null. delaySec omitted = deliver now. */
+  async function ntfyPublish({ message, delaySec }) {
+    const body = {
+      topic: ensureNtfyTopic(),
+      title: NOTIFY_TITLE,
+      message,
+      tags: ["crescent_moon"],
+      priority: 4,
+      click: new URL("./", location.href).href,
+    };
+    if (delaySec) body.delay = `${Math.ceil(delaySec)}s`;
+    try {
+      const res = await fetch(NTFY_SERVER, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) return null;
+      const json = await res.json();
+      return json && json.id ? String(json.id) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function ntfyCancelPending() {
+    const pending = ntfyConfig.pending;
+    if (!pending) return;
+    ntfyConfig.pending = null;
+    saveNtfyConfig();
+    try {
+      await fetch(`${NTFY_SERVER}/${encodeURIComponent(pending.topic)}/${encodeURIComponent(pending.id)}`, {
+        method: "DELETE",
+      });
+    } catch {
+      // best effort; the server may still deliver the message
+    }
+  }
+
+  async function ntfyScheduleFor(payload) {
+    await ntfyCancelPending();
+    if (!ntfyConfig.on) return false;
+    const delaySec = Math.ceil((Number(payload.endAt) - Date.now()) / 1000) + NTFY_GRACE_SEC;
+    if (delaySec < NTFY_MIN_DELAY_SEC) return false;
+    const id = await ntfyPublish({ message: payload.body, delaySec });
+    if (!id) return false;
+    ntfyConfig.pending = { id, topic: ntfyConfig.topic, sessionId: payload.sessionId, endAt: payload.endAt };
+    saveNtfyConfig();
+    return true;
+  }
+
+  function ntfyArmedForTimer() {
+    const pending = ntfyConfig.pending;
+    return Boolean(
+      ntfyConfig.on && pending && timer.sessionId && pending.sessionId === timer.sessionId && timer.running
+    );
+  }
+
+  /** level: off | blocked | pending | ready | partial | armed */
+  function getBgAlertStatus() {
+    const optedIn = state.bgEndNotifyOn !== false;
+    const plat = getPlatformInfo();
+    const permission = supportsNotificationApi() ? Notification.permission : "unsupported";
+    const live = timer.running && timer.endAt != null;
+    const ntfyOk = ntfyArmedForTimer();
+
+    if (!optedIn && !ntfyConfig.on) {
+      return { level: "off", summary: "背景提醒：已關閉" };
+    }
+    if (plat.isIOS && !plat.standalone && permission === "unsupported" && !ntfyConfig.on) {
+      return {
+        level: "blocked",
+        summary: "背景提醒：未啟用 — iPhone 請先「加入主畫面」，再從主畫面圖示開啟",
+      };
+    }
+    if (ntfyOk) {
+      return { level: "armed", summary: "背景提醒：已啟用（ntfy 伺服器會在時間到時推播）" };
+    }
+    if (permission === "unsupported") {
+      return { level: "blocked", summary: "背景提醒：此瀏覽器不支援系統通知" };
+    }
+    if (!optedIn) {
+      return { level: "off", summary: "背景提醒：系統通知已關閉" };
+    }
+    if (permission === "denied") {
+      return { level: "blocked", summary: "背景提醒：通知被拒 — 請到系統／瀏覽器設定重新允許" };
+    }
+    if (permission === "default") {
+      return { level: "pending", summary: "背景提醒：尚未允許通知 — 按「開始倒數」時會詢問" };
+    }
+    if (swRegisterFailed) {
+      return { level: "partial", summary: "背景提醒：Service Worker 無法使用，只有 App 開著時會提醒" };
+    }
+    if (!live) {
+      return {
+        level: "ready",
+        summary: plat.isIOS && !plat.standalone
+          ? "背景提醒：已允許，但要從主畫面圖示開啟才可靠"
+          : "背景提醒：已允許，開始倒數後會排程",
+      };
+    }
+    if (swScheduleMode === "trigger") {
+      return { level: "armed", summary: "背景提醒：已啟用（已排程給系統，時間到會自動跳通知）" };
+    }
+    return {
+      level: "partial",
+      summary: plat.standalone
+        ? "背景提醒：盡力模式 — 手機凍結 App 時可能延遲；建議開啟 ntfy 備援"
+        : "背景提醒：盡力模式 — 離開 App 後可能收不到；請加入主畫面，或開啟 ntfy 備援",
+    };
+  }
+
+  function buildBgTips() {
+    const plat = getPlatformInfo();
+    const tips = ["允許通知（開始倒數時會詢問一次）"];
+    if (!plat.standalone) tips.push("把網頁「加入主畫面」，之後從主畫面圖示開啟（iPhone 必須）");
+    if (plat.isAndroid || !plat.isIOS) tips.push("Android：電池設為「不受限制」，並別在多工畫面把 App 滑掉");
+    if (plat.isIOS) tips.push("iPhone：勿開「專注模式」擋掉通知；系統版本需 iOS 16.4 以上");
+    tips.push("瀏覽器不能保證在背景準時執行；要最穩請開啟下方 ntfy 備援");
+    return tips;
+  }
+
   function updateBgNotifyStatusUi() {
-    const statusEl = document.getElementById("bgNotifyStatus");
-    const hintEl = document.getElementById("bgNotifyHint");
     const toggle = document.getElementById("bgEndNotifyToggle");
     if (toggle) toggle.checked = state.bgEndNotifyOn !== false;
 
+    const status = getBgAlertStatus();
     const permLabel = notificationPermissionLabel();
-    const optedIn = state.bgEndNotifyOn !== false;
-    let statusText = `通知權限：${permLabel}`;
-    if (!supportsNotificationApi()) {
-      statusText = "通知權限：此瀏覽器不支援系統通知";
-    } else if (!optedIn) {
-      statusText = `通知權限：${permLabel}（已關閉背景通知）`;
-    } else if (permLabel === "被拒") {
-      statusText = "通知權限：被拒 — 請到系統／瀏覽器設定重新允許";
-    } else if (permLabel === "尚未設定") {
-      statusText = "通知權限：尚未設定 — 開此開關或按「開始倒數」時會詢問";
-    } else if (swRegisterFailed) {
-      statusText = `通知權限：${permLabel} · Service Worker 無法註冊，改用頁面通知（背景分頁仍可能收到）`;
-    } else if (swRegistration) {
-      statusText = `通知權限：${permLabel} · 已啟用背景結束提醒`;
-    }
 
-    if (statusEl) statusEl.textContent = statusText;
-    if (hintEl) {
-      hintEl.textContent =
-        "在其他 App 時用系統通知提醒「休息時間到」。" +
-        `權限狀態：${permLabel}。` +
-        "iPhone／iPad 請先「加入主畫面」成 PWA 較可能收到（需較新 iOS）；" +
-        "這不是遠端 push，瀏覽器殺掉背景頁面時可能收不到。";
+    const statusEl = document.getElementById("bgNotifyStatus");
+    if (statusEl) {
+      statusEl.textContent = `${status.summary}（通知權限：${permLabel}）`;
+      statusEl.dataset.level = status.level;
     }
+    const hintEl = document.getElementById("bgNotifyHint");
+    if (hintEl) {
+      hintEl.textContent = "在其他 App 時用系統通知提醒「休息時間到」。要收到通知：" +
+        buildBgTips().map((t, i) => `${i + 1}. ${t}`).join("；");
+    }
+    const runEl = document.getElementById("timerBgStatus");
+    if (runEl) {
+      runEl.textContent = status.summary;
+      runEl.dataset.level = status.level;
+    }
+    const setupEl = document.getElementById("timerBgSetupHint");
+    if (setupEl) {
+      const needsAttention = status.level === "blocked" || status.level === "pending" || status.level === "off";
+      setupEl.hidden = !needsAttention;
+      setupEl.textContent = needsAttention ? `${status.summary}。細節在「設定」。` : "";
+      setupEl.dataset.level = status.level;
+    }
+    updateNtfyUi();
+  }
+
+  function updateNtfyUi() {
+    const toggle = document.getElementById("ntfyToggle");
+    const box = document.getElementById("ntfyBox");
+    if (toggle) toggle.checked = ntfyConfig.on;
+    if (box) box.hidden = !ntfyConfig.on;
+    if (!ntfyConfig.on) return;
+    const topic = ensureNtfyTopic();
+    const topicEl = document.getElementById("ntfyTopic");
+    if (topicEl) topicEl.textContent = topic;
+    const link = document.getElementById("ntfyLink");
+    if (link) link.href = `${NTFY_SERVER}/${topic}`;
   }
 
   function postToServiceWorker(message) {
@@ -1169,6 +1357,15 @@
     try {
       swRegistration = await navigator.serviceWorker.register(SW_PATH, { scope: "./" });
       swRegisterFailed = false;
+      try {
+        // Messages posted to a still-installing worker can be lost on first run.
+        await Promise.race([
+          navigator.serviceWorker.ready,
+          new Promise((resolve) => setTimeout(resolve, 4000)),
+        ]);
+      } catch {
+        // ignore
+      }
       return swRegistration;
     } catch (err) {
       swRegisterFailed = true;
@@ -1184,20 +1381,25 @@
       updateBgNotifyStatusUi();
       return supportsNotificationApi() ? Notification.permission : "denied";
     }
-    await ensureServiceWorker();
-    if (!supportsNotificationApi()) {
-      updateBgNotifyStatusUi();
-      return "denied";
-    }
-    if (Notification.permission === "default") {
+    // Must run synchronously inside the click handler: Safari drops the user gesture after any await.
+    let permissionRequest = null;
+    if (supportsNotificationApi() && Notification.permission === "default") {
       try {
-        await Notification.requestPermission();
+        permissionRequest = Notification.requestPermission();
+      } catch {
+        permissionRequest = null;
+      }
+    }
+    if (permissionRequest) {
+      try {
+        await permissionRequest;
       } catch {
         // ignore
       }
     }
+    await ensureServiceWorker();
     updateBgNotifyStatusUi();
-    return Notification.permission;
+    return supportsNotificationApi() ? Notification.permission : "denied";
   }
 
   function clearPersistedBgSchedule() {
@@ -1243,28 +1445,42 @@
     };
   }
 
-  async function cancelBgEndSchedule(sessionId) {
+  async function cancelBgEndSchedule(sessionId, { keepShown = false } = {}) {
     clearPersistedBgSchedule();
+    swScheduleMode = null;
+    ntfyCancelPending();
     await postToServiceWorker({
       type: "cancel",
       sessionId: sessionId || undefined,
+      keepShown,
     });
+    updateBgNotifyStatusUi();
   }
 
   async function scheduleBgEndAlert() {
-    if (state.bgEndNotifyOn === false) {
-      await cancelBgEndSchedule(timer.sessionId);
-      return;
-    }
     if (!timer.running || timer.endAt == null || !timer.sessionId) {
       await cancelBgEndSchedule();
+      return;
+    }
+    if (state.bgEndNotifyOn === false) {
+      await postToServiceWorker({ type: "cancel", sessionId: timer.sessionId });
+      swScheduleMode = null;
+      const payload = buildBgSchedulePayload();
+      if (payload && ntfyConfig.on) await ntfyScheduleFor(payload);
+      else await ntfyCancelPending();
+      updateBgNotifyStatusUi();
       return;
     }
     const payload = buildBgSchedulePayload();
     if (!payload) return;
     persistBgSchedule(payload);
     await ensureServiceWorker();
-    await postToServiceWorker({ type: "schedule", ...payload });
+    const reply = await postToServiceWorker({ type: "schedule", ...payload });
+    swScheduleMode = reply && reply.ok ? reply.mode || "sw-timer" : null;
+    if (swScheduleMode !== "trigger") {
+      await ntfyScheduleFor(payload);
+    }
+    updateBgNotifyStatusUi();
   }
 
   function markSessionNotified(sessionId) {
@@ -1294,7 +1510,11 @@
       body: NOTIFY_BODY,
       lang: "zh-Hant",
       tag,
-      renotify: false,
+      renotify: true,
+      requireInteraction: true,
+      silent: false,
+      icon: "assets/icon-192.png",
+      badge: "assets/icon-192.png",
       vibrate: [180, 80, 180, 80, 260],
       data: { sessionId: id, url: "./" },
     };
@@ -1303,7 +1523,12 @@
     await ensureServiceWorker();
     if (swRegistration && typeof swRegistration.showNotification === "function") {
       try {
-        await swRegistration.showNotification(NOTIFY_TITLE, options);
+        const existing = swRegistration.getNotifications
+          ? await swRegistration.getNotifications({ tag })
+          : [];
+        if (existing.length === 0) {
+          await swRegistration.showNotification(NOTIFY_TITLE, options);
+        }
         shown = true;
       } catch {
         shown = false;
@@ -2409,7 +2634,7 @@
       timer.prepaid = false;
       timer.prepaidCharged = 0;
       clearPersistedTimer();
-      cancelBgEndSchedule(sessionId);
+      cancelBgEndSchedule(sessionId, { keepShown: Boolean(completed && document.hidden) });
       // If completing while backgrounded, fire system notification before modal path.
       if (completed && document.hidden) {
         showSystemEndNotification(sessionId, { force: true });
@@ -2604,6 +2829,23 @@
       cancelBgEndSchedule(timer.sessionId);
       updateBgNotifyStatusUi();
     }
+  });
+  document.getElementById("ntfyToggle").addEventListener("change", (event) => {
+    ntfyConfig.on = Boolean(event.target.checked);
+    if (ntfyConfig.on) ensureNtfyTopic();
+    saveNtfyConfig();
+    if (timer.running && timer.endAt != null) scheduleBgEndAlert();
+    else if (!ntfyConfig.on) ntfyCancelPending();
+    updateBgNotifyStatusUi();
+  });
+  document.getElementById("ntfyTestBtn").addEventListener("click", async () => {
+    const out = document.getElementById("ntfyTestStatus");
+    out.hidden = false;
+    out.textContent = "傳送中…";
+    const id = await ntfyPublish({ message: "測試：這是煦煦休息時間的背景通知測試" });
+    out.textContent = id
+      ? "已送出。手機若已訂閱頻道，幾秒內會跳通知。"
+      : "送出失敗（網路或 ntfy.sh 無法連線），請稍後再試。";
   });
   document.getElementById("statsDaySelect").addEventListener("change", (event) => {
     selectedStatsDay = event.target.value || todayKey();
