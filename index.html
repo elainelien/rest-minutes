@@ -4,6 +4,12 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#16233f" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="assets/apple-touch-icon.png" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="煦煦休息" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black" />
   <title>煦煦休息時間</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -195,6 +201,7 @@
               <button type="button" class="seg-btn" data-purpose="其他">其他</button>
             </div>
           </label>
+          <p class="hint tight bg-status" id="timerBgSetupHint" hidden></p>
           <button type="button" class="btn primary block" id="startTimerBtn">開始倒數<small>月亮開始走</small></button>
         </div>
         <div class="timer-run panel" id="timerRun" hidden>
@@ -209,6 +216,7 @@
           </div>
           <p class="countdown" id="countdown">00:00</p>
           <p class="ring-note">月亮走完這一圈，休息就結束</p>
+          <p class="hint tight bg-status" id="timerBgStatus" aria-live="polite"></p>
           <div class="timer-actions">
             <button type="button" class="btn secondary" id="pauseTimerBtn">暫停</button>
             <button type="button" class="btn primary" id="stopTimerBtn">結束休息</button>
@@ -252,7 +260,20 @@
           </span>
           <input type="checkbox" id="bgEndNotifyToggle" checked />
         </label>
-        <p class="hint tight" id="bgNotifyStatus" aria-live="polite">通知權限：尚未設定</p>
+        <p class="hint tight bg-status" id="bgNotifyStatus" aria-live="polite">通知權限：尚未設定</p>
+        <label class="setting-toggle">
+          <span>
+            <strong>備援：ntfy 伺服器提醒（選用）</strong>
+            <small>瀏覽器在背景常被凍結，單靠網頁不保證準時。開啟後，開始倒數時會請 ntfy.sh 伺服器在結束時間推播到家長手機的 ntfy App；只會傳「休息時間到」，不含分數。頻道名稱就是密碼，請勿外流。</small>
+          </span>
+          <input type="checkbox" id="ntfyToggle" />
+        </label>
+        <div id="ntfyBox" hidden>
+          <p class="hint tight">頻道：<code id="ntfyTopic"></code></p>
+          <p class="hint tight">在要收提醒的手機安裝 ntfy App（或打開網頁版），訂閱上面的頻道。<a id="ntfyLink" href="https://ntfy.sh" target="_blank" rel="noopener">用網頁開啟訂閱</a></p>
+          <button type="button" class="btn secondary block" id="ntfyTestBtn">傳送測試通知<small>確認手機收得到</small></button>
+          <p class="hint tight" id="ntfyTestStatus" aria-live="polite" hidden></p>
+        </div>
         <div class="panel backup-panel">
           <div class="panel-head"><h3>備份／還原</h3><span class="mini-seal">冊</span></div>
           <p class="hint tight">匯出本機點數、流水、每日紀錄、設定與進行中的計時；換手機或清除前建議先備份。</p>

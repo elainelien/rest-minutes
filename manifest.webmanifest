@@ -1,0 +1,18 @@
+{
+  "id": "./",
+  "name": "煦煦休息時間",
+  "short_name": "煦煦休息",
+  "description": "成績換休息分鐘，倒數結束會通知",
+  "lang": "zh-Hant",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#16233f",
+  "theme_color": "#16233f",
+  "icons": [
+    { "src": "assets/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "assets/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "assets/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

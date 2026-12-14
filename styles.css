@@ -751,3 +751,24 @@ h3 { font-family: var(--display); }
 @media (prefers-reduced-motion: reduce) {
   .screen, .toast, .end-alert-card { animation: none; }
 }
+
+.bg-status { display: flex; align-items: flex-start; gap: 8px; }
+.timer-run .bg-status { justify-content: center; text-align: left; }
+.bg-status:not([hidden])::before {
+  content: "";
+  flex: 0 0 auto;
+  width: 9px;
+  height: 9px;
+  margin-top: 0.42em;
+  border-radius: 50%;
+  background: var(--muted);
+}
+.bg-status[data-level="armed"]::before { background: #7bd3a0; }
+.bg-status[data-level="partial"]::before,
+.bg-status[data-level="ready"]::before,
+.bg-status[data-level="pending"]::before { background: var(--gold); }
+.bg-status[data-level="blocked"]::before { background: #e07a7a; }
+#ntfyTopic { color: var(--gold-bright); word-break: break-all; }
+#ntfyLink { color: var(--gold-bright); }
+
+.bg-status[hidden] { display: none; }
